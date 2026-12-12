@@ -1,0 +1,2 @@
+# Optional: one newsletter homepage URL per line.
+# https://example.substack.com
