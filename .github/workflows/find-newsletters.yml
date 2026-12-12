@@ -1,0 +1,38 @@
+name: Find newsletters
+on:
+  workflow_dispatch:
+    inputs:
+      keyword:
+        description: Niche or keyword
+        required: true
+        default: project management
+      days:
+        description: Recent issue window in days
+        required: true
+        default: '7'
+  schedule:
+    - cron: '35 7 * * *'
+permissions:
+  contents: read
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Search public newsletters
+        env:
+          INPUT_KEYWORD: ${{ inputs.keyword }}
+          INPUT_DAYS: ${{ inputs.days }}
+          DAILY_KEYWORD: ${{ vars.DAILY_KEYWORD }}
+        run: |
+          key="${INPUT_KEYWORD:-$DAILY_KEYWORD}"
+          if [ -z "$key" ]; then echo 'Set DAILY_KEYWORD for scheduled runs.'; exit 0; fi
+          python scout.py --keyword "$key" --days "${INPUT_DAYS:-7}" --urls seeds.txt --output results
+      - uses: actions/upload-artifact@v4
+        if: ${{ hashFiles('results/newsletters.csv') != '' }}
+        with:
+          name: newsletter-results
+          path: results/
