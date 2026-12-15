@@ -1,5 +1,5 @@
 name: Find newsletters
-run-name: Scout ${{ inputs.keyword || vars.DAILY_KEYWORD || github.run_id }}
+run-name: Scout ${{ inputs.request_id || inputs.keyword || vars.DAILY_KEYWORD || github.run_id }}
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +11,10 @@ on:
         description: Recent issue window in days
         required: true
         default: '7'
+      request_id:
+        description: Dashboard request ID (leave blank for manual runs)
+        required: false
+        default: ''
   schedule:
     - cron: '35 7 * * *'
 permissions:
@@ -42,7 +46,7 @@ jobs:
       - name: Publish dashboard JSON
         if: ${{ always() && hashFiles('results/run.json') != '' }}
         env:
-          REQUEST_ID: ${{ github.run_id }}
+          REQUEST_ID: ${{ inputs.request_id || github.run_id }}
           INPUT_KEYWORD: ${{ inputs.keyword }}
           INPUT_DAYS: ${{ inputs.days }}
           DAILY_KEYWORD: ${{ vars.DAILY_KEYWORD }}
