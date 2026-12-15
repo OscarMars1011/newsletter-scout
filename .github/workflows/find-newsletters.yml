@@ -1,4 +1,5 @@
 name: Find newsletters
+run-name: Scout ${{ inputs.keyword || vars.DAILY_KEYWORD || github.run_id }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,12 +14,14 @@ on:
   schedule:
     - cron: '35 7 * * *'
 permissions:
-  contents: read
+  contents: write
 jobs:
   find:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -36,3 +39,20 @@ jobs:
         with:
           name: newsletter-results
           path: results/
+      - name: Publish dashboard JSON
+        if: ${{ always() && hashFiles('results/run.json') != '' }}
+        env:
+          REQUEST_ID: ${{ github.run_id }}
+          INPUT_KEYWORD: ${{ inputs.keyword }}
+          INPUT_DAYS: ${{ inputs.days }}
+          DAILY_KEYWORD: ${{ vars.DAILY_KEYWORD }}
+        run: |
+          python publish_result.py --request-id "$REQUEST_ID" --keyword "${INPUT_KEYWORD:-$DAILY_KEYWORD}" --days "${INPUT_DAYS:-7}"
+          git config user.name 'newsletter-scout[bot]'
+          git config user.email 'newsletter-scout[bot]@users.noreply.github.com'
+          git add "data/$REQUEST_ID.json" data/latest.json
+          git commit -m "Publish newsletter search $REQUEST_ID"
+          for attempt in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && break
+            if [ "$attempt" = 5 ]; then exit 1; fi
+          done
