@@ -176,6 +176,22 @@ def origin(url):
     return f"{p.scheme}://{p.netloc}"
 
 
+def query_groups(query):
+    groups = [[]]
+    for token in re.findall(r'"[^"]+"|\S+', query):
+        if token.upper() in ("OR", "|"):
+            if groups[-1]:
+                groups.append([])
+        else:
+            groups[-1].append(token.strip('"').lower())
+    return [group for group in groups if group]
+
+
+def matches_query(text, groups):
+    text = text.lower()
+    return any(all(bool(re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', text)) if len(term) <= 2 else term in text for term in group) for group in groups)
+
+
 def directory_candidates(client, keyword, platforms):
     """Read the public results page of a free newsletter directory."""
     url = "https://letterradar.com/?" + urllib.parse.urlencode({"q": keyword})
@@ -205,8 +221,51 @@ def directory_candidates(client, keyword, platforms):
     return found
 
 
+def goletter_candidates(client, keyword, platforms):
+    """Fallback to GoLetter's public, server-rendered directory cards."""
+    url = "https://directory.goletter.co/"
+    try:
+        data, _ = client.fetch(url)
+    except (OSError, ValueError):
+        return {}
+    markup = data.decode("utf-8", "replace")
+    found = {}
+    cards = re.findall(r'<article\b[^>]*class="[^"]*\bnewsletter-card\b[^"]*"[^>]*>(.*?)</article>', markup, re.I | re.S)
+    for card in cards:
+        title = re.search(r'<h3\b[^>]*>(.*?)</h3>', card, re.I | re.S)
+        name = strip_markup(title.group(1)) if title else ""
+        summary = strip_markup(card)
+        if not name or not matches_query(summary, query_groups(keyword)):
+            continue
+        links = [(strip_markup(label).lower(), html.unescape(href)) for href, label in re.findall(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', card, re.I | re.S)]
+        by_label = {label: safe_url(href) for label, href in links if label in ('subscribe', 'website', 'archive')}
+        urls = [by_label.get(label) for label in ('subscribe', 'archive', 'website')]
+        hosted = next((u for u in urls if u and platform(u) != 'unknown'), '')
+        site = hosted or by_label.get('website') or by_label.get('archive') or by_label.get('subscribe')
+        if not site:
+            continue
+        kind = platform(site)
+        if kind not in platforms and not (kind == 'unknown' and len(platforms) == 4):
+            continue
+        base = origin(site)
+        found.setdefault(base, {"url": base, "platform": kind, "source": "GoLetter public directory", "name_hint": name, "description_hint": summary[:500], "subscriber_hint": ""})
+    if not cards:
+        client.errors.append({"url": url, "error": "No directory cards found; page format may have changed"})
+    return found
+
+
 def search_candidates(client, keyword, platforms, pages):
-    found = directory_candidates(client, keyword, platforms)
+    found = {}
+    for group in query_groups(keyword)[:4]:
+        branch = " ".join(group)
+        for source in (directory_candidates(client, branch, platforms), goletter_candidates(client, branch, platforms), search_branch(client, branch, platforms, pages)):
+            for home, candidate in source.items():
+                found.setdefault(home, candidate)
+    return found
+
+
+def search_branch(client, keyword, platforms, pages):
+    found = {}
     if "substack" in platforms:
         for page in range(pages):
             q = urllib.parse.urlencode({"query": keyword, "page": page})
@@ -338,10 +397,10 @@ def investigate(client, candidate, keyword, cutoff, now):
         if date and url and date <= now + dt.timedelta(days=1):
             issues.append({"title": strip_markup(item["title"]), "link": url, "date": date, "summary": strip_markup(item["summary"])})
     issues.sort(key=lambda x: x["date"], reverse=True)
-    terms = [x.lower() for x in keyword.split() if len(x) > 2]
+    groups = query_groups(keyword)
     description = (name + " " + p.meta.get("description", "") + " " + p.meta.get("og:description", "") + " " + candidate.get("description_hint", "")).lower()
-    publication_matches = bool(terms and all(t in description for t in terms))
-    matches = [x for x in issues if x["date"] >= cutoff and (publication_matches or all(t in (x["title"] + " " + x["summary"]).lower() for t in terms))]
+    publication_matches = matches_query(description, groups)
+    matches = [x for x in issues if x["date"] >= cutoff and (publication_matches or matches_query(x["title"] + " " + x["summary"], groups))]
     if not matches:
         return None, []
     owner, contact, typ, source = published_contacts(client, home, p, author)
@@ -374,6 +433,8 @@ def run(argv=None):
     ap.add_argument("--urls", type=Path)
     ap.add_argument("--output", type=Path, default=Path("results"))
     args = ap.parse_args(argv)
+    if not query_groups(args.keyword) or len(query_groups(args.keyword)) > 4:
+        ap.error("Provide a keyword or up to four OR branches")
     if not 1 <= args.days <= 365 or not 1 <= args.max_sites <= 500 or not 1 <= args.search_pages <= 10:
         ap.error("days, max-sites, and search-pages must be positive and within limits")
     platforms = [x.strip().lower() for x in args.platforms.split(",")]
