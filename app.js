@@ -29,7 +29,10 @@ async function latest(signal, id='latest') {
   return response.json();
 }
 function show(data) {
-  if (data.status !== 'complete') throw Error(`The Python search reported ${data.status}. Open its GitHub Action logs.`);
+  if (data.status !== 'complete') {
+    const errors = (data.diagnostics?.errors || []).slice(0,3).map(x => x.error).filter(Boolean).join('; ');
+    throw Error(`The Python search reported ${data.status}. ${errors || 'Open the GitHub Action logs for details.'}`);
+  }
   results = (data.results || []).map(row => ({...row,search_query:data.query}));
   renderResults();
   notice(`${results.length} matching newsletters for “${data.query}” (${data.days} days). Select leads to save them locally.`,!results.length);
