@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&quot;'}[c]));
 const link = value => { try { const u = new URL(value); return u.protocol === 'https:' ? u.href : '#'; } catch { return '#'; } };
 const KEY = 'newsletter-scout-saved-v2';
-const ACTION_URL = 'https://github.com/OscarMars1011/newsletter-scout/actions/workflows/find-newsletters.yml';
+const TOKEN_KEY = 'newsletter-scout-github-token-session';
+const API = 'https://api.github.com/repos/OscarMars1011/newsletter-scout';
 const columns = ['newsletter','platform','url','description','author','contact_email','contact_type','contact_source','subscribers_public','latest_matching_issue','latest_matching_date','latest_matching_url','matching_issues','observed_posts_30d','matched_by','search_query'];
 let saved;
 try { saved = new Map(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch { saved = new Map(); }
@@ -21,8 +22,8 @@ function renderResults() {
   $('results').classList.toggle('empty', !results.length);
   $('results').innerHTML = results.length ? results.map(row => `<article class="resultCard"><div><span class="pill">${esc(row.platform)}</span><span class="date">${esc(row.latest_matching_date)}</span><h3><a href="${esc(link(row.url))}" target="_blank" rel="noopener">${esc(row.newsletter)} ↗</a></h3><p class="summary">${esc(row.description || '')}</p><div class="issue">Latest match · <a href="${esc(link(row.latest_matching_url))}" target="_blank" rel="noopener">${esc(row.latest_matching_issue)} ↗</a></div><p class="details">${row.contact_email ? `Contact: ${esc(row.contact_email)} (${esc(row.contact_type)})` : 'Contact: not publicly found'} · ${row.subscribers_public ? `Readers: ${esc(row.subscribers_public)}` : 'Readers: not public'}</p></div><button class="select ${saved.has(row.url) ? 'active' : ''}" type="button" data-save="${esc(row.url)}">${saved.has(row.url) ? '✓ Saved' : '+ Save lead'}</button></article>`).join('') : '<div><div class="emptyIcon">⌕</div><h3>Your next leads are here.</h3><p>Run a search to see recently published newsletters.</p></div>';
 }
-async function latest(signal) {
-  const response = await fetch(`./data/latest.json?refresh=${Date.now()}`,{signal,cache:'no-store'});
+async function latest(signal, id='latest') {
+  const response = await fetch(`./data/${id}.json?refresh=${Date.now()}`,{signal,cache:'no-store'});
   if (response.status === 404) throw Error('No published search yet. Run the GitHub Action first.');
   if (!response.ok) throw Error(`Could not load published results (HTTP ${response.status}).`);
   return response.json();
@@ -35,29 +36,49 @@ function show(data) {
 }
 async function search(event) {
   event.preventDefault();
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) { $('settings').showModal(); notice('Enter your GitHub search token once for this tab.',true); return; }
   if (active) active.abort();
   active = new AbortController();
   const signal = active.signal, q = $('query').value.trim(), days = $('days').value;
-  const started = Date.now() - 60000;
-  window.open(ACTION_URL,'_blank','noopener');
+  const id = crypto.randomUUID();
   $('searchBtn').disabled = true; $('searchBtn').textContent = 'Waiting for results…';
-  $('progress').textContent = 'Waiting for GitHub Action';
-  notice(`In the GitHub tab, click Run workflow, enter “${q}” and ${days} days, then run it. This page will check for its result.`);
+  $('progress').textContent = 'Starting Python search';
+  notice(`Starting the search for “${q}” on GitHub. Keep this tab open.`);
   try {
-    for (let attempt=0; attempt<60; attempt++) {
-      await new Promise(resolve => setTimeout(resolve,15000));
+    const auth = {'Accept':'application/vnd.github+json','Authorization':`Bearer ${token}`};
+    const started = await fetch(`${API}/actions/workflows/find-newsletters.yml/dispatches`,{
+      method:'POST',headers:{...auth,'Content-Type':'application/json'},signal,
+      body:JSON.stringify({ref:'main',inputs:{keyword:q,days:String(days),request_id:id}})
+    });
+    if (!started.ok) throw Error(`GitHub could not start the Action (HTTP ${started.status}). Check the token's Actions permission.`);
+    let runId = null;
+    if (started.status !== 204) {
+      const dispatched = await started.json().catch(() => ({}));
+      runId = dispatched.workflow_run_id || dispatched.workflow_run?.id || dispatched.id || null;
+    }
+    for (let attempt=0; attempt<90; attempt++) {
+      await new Promise(resolve => setTimeout(resolve,10000));
       if (signal.aborted) return;
-      let data;
-      try { data = await latest(signal); } catch (error) { if (attempt === 59) throw error; else continue; }
-      if (data.query === q && Number(data.days) === Number(days) && Date.parse(data.generated_utc) >= started) {
-        show(data); return;
+      let run;
+      const endpoint = runId ? `${API}/actions/runs/${runId}` : `${API}/actions/workflows/find-newsletters.yml/runs?event=workflow_dispatch&per_page=40`;
+      const statusResponse = await fetch(endpoint,{headers:auth,signal});
+      if (!statusResponse.ok) throw Error(`GitHub status returned HTTP ${statusResponse.status}.`);
+      const status = await statusResponse.json();
+      run = runId ? status : status.workflow_runs?.find(item => item.display_title === `Scout ${id}`);
+      $('progress').textContent = `GitHub Action: ${run?.status || 'queued'}`;
+      if (run?.status === 'completed') {
+        try {
+          const data = await latest(signal,id);
+          if (data.id === id) { show(data); return; }
+        } catch (error) { if (attempt === 89) throw error; }
       }
     }
-    throw Error('No matching result appeared within 15 minutes. Check the GitHub Action, then click Load latest results.');
+    throw Error('The result did not appear within 15 minutes. Check the GitHub Action, then click Load latest results.');
   } catch (error) {
     if (!signal.aborted) notice(`Search could not complete: ${error.message}`, true);
   } finally {
-    if (!signal.aborted) { $('searchBtn').disabled = false; $('searchBtn').innerHTML = 'Open GitHub Action <span aria-hidden="true">↗</span>'; $('progress').textContent = ''; active = null; }
+    if (!signal.aborted) { $('searchBtn').disabled = false; $('searchBtn').innerHTML = 'Search <span aria-hidden="true">↗</span>'; $('progress').textContent = ''; active = null; }
   }
 }
 async function loadLatest() {
@@ -69,6 +90,15 @@ async function loadLatest() {
 }
 $('searchForm').addEventListener('submit', search);
 $('loadBtn').addEventListener('click', loadLatest);
+$('settingsBtn').addEventListener('click', () => { $('token').value = sessionStorage.getItem(TOKEN_KEY) || ''; $('settings').showModal(); });
+$('settings').addEventListener('close', () => {
+  if ($('settings').returnValue !== 'save') return;
+  const value = $('token').value.trim();
+  if (!value) { notice('Enter a GitHub token to search.',true); return; }
+  sessionStorage.setItem(TOKEN_KEY,value);
+  $('token').value = '';
+  notice('Connected. Search directly from this page.');
+});
 $('results').addEventListener('click', event => {
   const button = event.target.closest('[data-save]'); if (!button) return;
   const row = results.find(r => r.url === button.dataset.save); if (!row) return;
@@ -84,4 +114,4 @@ $('exportBtn').addEventListener('click', () => {
   document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
 renderSaved(); renderResults();
-notice('Enter a niche, open the GitHub Action, and run it there. This page loads the published results.');
+notice('Enter a niche and search here. A one-time GitHub token connects this page to your Python Action.');

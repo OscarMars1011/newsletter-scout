@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def publish(request_id, keyword, days, source=Path('results'), destination=Path('data')):
-    if not re.fullmatch(r'[0-9]{1,20}', request_id):
+    if not re.fullmatch(r'(?:[0-9]{1,20}|[0-9a-f-]{36})', request_id):
         raise ValueError('Invalid request ID')
     run = json.loads((source / 'run.json').read_text(encoding='utf-8'))
     with (source / 'newsletters.csv').open(encoding='utf-8-sig', newline='') as stream:
